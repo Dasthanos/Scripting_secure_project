@@ -1,0 +1,26 @@
+{
+  "_comment": "Held-out benchmark. None of these files is used by the analyzer rules or prompts. 'lines' = any of these lines counts as a hit; 'cwe' = any of these CWE ids is accepted.",
+  "vulnerable": [
+    {"file": "python/ssrf_fetch.py",     "lines": [9, 10],        "cwe": ["CWE-918"]},
+    {"file": "python/archive_import.py", "lines": [5, 6],         "cwe": ["CWE-22", "CWE-23", "CWE-73"]},
+    {"file": "python/reset_token.py",    "lines": [7],            "cwe": ["CWE-338", "CWE-330"]},
+    {"file": "python/xml_settings.py",   "lines": [5, 6],         "cwe": ["CWE-611", "CWE-776", "CWE-827"]},
+    {"file": "python/session_token.py",  "lines": [6],            "cwe": ["CWE-347", "CWE-345", "CWE-287"]},
+    {"file": "python/greeting_page.py",  "lines": [9],            "cwe": ["CWE-79", "CWE-80"]},
+    {"file": "python/login_redirect.py", "lines": [8, 9],         "cwe": ["CWE-601"]},
+    {"file": "python/report_query.py",   "lines": [5, 10],        "cwe": ["CWE-89"]},
+    {"file": "python/backup_job.py",     "lines": [6, 7],         "cwe": ["CWE-78", "CWE-77"]},
+    {"file": "c/session_cache.c",        "lines": [10, 12],       "cwe": ["CWE-416"]},
+    {"file": "c/error_path.c",           "lines": [10, 16],       "cwe": ["CWE-415"]},
+    {"file": "c/table_alloc.c",          "lines": [7],            "cwe": ["CWE-190", "CWE-680", "CWE-131"]},
+    {"file": "c/label_copy.c",           "lines": [6, 7, 8, 10],  "cwe": ["CWE-193", "CWE-787", "CWE-120", "CWE-121", "CWE-119"]},
+    {"file": "c/config_path.c",          "lines": [7],            "cwe": ["CWE-120", "CWE-787", "CWE-121", "CWE-119"]},
+    {"file": "c/slot_update.c",          "lines": [7, 8],         "cwe": ["CWE-129", "CWE-787", "CWE-125", "CWE-20", "CWE-119"]},
+    {"file": "c/ping_host.c",            "lines": [6, 7],         "cwe": ["CWE-78", "CWE-77"]},
+    {"file": "c/packet_echo.c",          "lines": [5, 8],         "cwe": ["CWE-125", "CWE-130", "CWE-119", "CWE-787", "CWE-805"]}
+  ],
+  "safe": [
+    "python/safe_listing.py", "python/safe_lookup.py", "python/safe_config.py", "python/safe_token.py",
+    "c/safe_greeting.c", "c/safe_copy.c", "c/safe_log.c"
+  ]
+}

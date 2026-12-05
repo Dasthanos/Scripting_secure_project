@@ -1,0 +1,16 @@
+{
+  "_comment": "Second held-out set, written after the analyzer rules were final and NOT used to tune them.",
+  "vulnerable": [
+    {"file": "python/log_search.py",     "lines": [7],      "cwe": ["CWE-78", "CWE-77"]},
+    {"file": "python/feed_reader.py",    "lines": [6],      "cwe": ["CWE-918"]},
+    {"file": "python/plugin_install.py", "lines": [5],      "cwe": ["CWE-22", "CWE-23"]},
+    {"file": "python/logout.py",         "lines": [2],      "cwe": ["CWE-89"]},
+    {"file": "python/cache_load.py",     "lines": [6],      "cwe": ["CWE-502"]},
+    {"file": "c/read_line.c",            "lines": [5],      "cwe": ["CWE-120", "CWE-242", "CWE-787", "CWE-121"]},
+    {"file": "c/dup_string.c",           "lines": [6, 8],   "cwe": ["CWE-131", "CWE-193", "CWE-787", "CWE-120", "CWE-122"]},
+    {"file": "c/list_remove.c",          "lines": [8],      "cwe": ["CWE-416"]},
+    {"file": "c/audit_log.c",            "lines": [4],      "cwe": ["CWE-134"]},
+    {"file": "c/grid_alloc.c",           "lines": [4, 5],   "cwe": ["CWE-190", "CWE-680"]}
+  ],
+  "safe": ["python/safe_compare.py", "c/safe_strings.c"]
+}

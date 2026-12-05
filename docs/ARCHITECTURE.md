@@ -2,30 +2,79 @@
 
 ## Goal
 
-SecureGuard is an offline Python and C/C++ code auditor. Python uses the built-in AST parser. C/C++ uses a dependency-free lexical adapter for common source-to-sink paths and unsafe APIs. It is intentionally different from a generic multi-language scanner because its analysis focuses on tainted values reaching specific dangerous operations.
+SecureGuard finds vulnerabilities in source code **offline**. Two independent agents, a
+static analyzer and a local LLM, look at the same code. A RAG agent supplies knowledge to
+both, and two gates check the model's claims before anything reaches the report.
 
-## Pipeline
+```
+ source folder
+      │
+      ▼
+ ┌──────────────────────────── 1. ANALYZER AGENT ────────────────────────────┐
+ │ Python  : ast parse, intraprocedural taint (params, request.*, input, env) │
+ │ C / C++ : comment/literal masking, function scopes, taint through copies,  │
+ │           guards that bound a length, allocation sizes, free() lifetimes   │
+ │ others  : light pattern scan (Java, JS/TS, PHP, Go, ...)                   │
+ └─────────────────────────────────┬──────────────────────────────────────────┘
+                                   │ static findings (file, line, CWE, evidence)
+                                   ▼
+ ┌──────────────────────────── 2. RAG AGENT ─────────────────────────────────┐
+ │ knowledge: kb_secureguard.jsonl (curated, with safe code) + MITRE CWE      │
+ │ (a) exact CWE lookup       -> description, mitigation, safe example        │
+ │ (b) semantic search        -> Ollama nomic-embed-text, saved chunk index   │
+ │     (BM25 fallback)                                                         │
+ │ (c) checklist per function -> trigger words + retrieved code-level CWEs    │
+ └─────────────────────────────────┬──────────────────────────────────────────┘
+                                   ▼
+ ┌──────────────────────────── 3. LLM AUDITOR AGENT ─────────────────────────┐
+ │ qwen2.5-coder:3b via Ollama (localhost only), one function per request,    │
+ │ answers each checklist question: line -> evidence -> reasoning -> verdict  │
+ └─────────────────────────────────┬──────────────────────────────────────────┘
+                                   ▼
+ ┌──────────────────────────── 4. GATES ─────────────────────────────────────┐
+ │ evidence gate    : quoted code must exist on the cited line, CWE well formed│
+ │ safe-pattern gate: AST / C checks reject known safe forms (parameterized   │
+ │                    SQL, argv lists, literal formats, checked lengths, ...) │
+ │ merge            : one model finding per line, static findings win         │
+ └─────────────────────────────────┬──────────────────────────────────────────┘
+                                   ▼
+ 5. REPORT AGENT: report.md, findings.json, findings.sarif (SARIF 2.1.0), run.json
+```
 
-1. **Language Analysis Agent** parses `.py` files with AST and tracks simple assignments from likely input sources. For C/C++, a lexical adapter checks function parameters, common input APIs, and dangerous sinks.
-2. **RAG Retrieval Agent** normalizes SecureGuard JSONL/JSON and common MITRE-style CWE schemas, then searches local knowledge bases with BM25 by default. An optional local Ollama embedding model can build a chunk-level semantic index; exact CWE matches from the static analyzer still take priority. Retrieval filters by source language and returns the matching passage with its CWE record.
-3. **Local LLM Auditor Agent** optionally sends the source plus retrieved references to an Ollama model on loopback only. It may identify additional issues that are not in the static rules.
-4. **Evidence Gate Agent** accepts model findings only when the CWE identifier is valid and the claimed evidence exactly matches the complete cited source line or a distinctive exact substring on it. A unique exact substring can correct a model off-by-one line number. It can strip a copied `NUMBER |` prefix because the model prompt shows numbered source lines.
-5. **Report Agent** writes Markdown, JSON findings, SARIF 2.1.0, and run metadata. Evidence on lines classified as hard-coded credentials is redacted in exported reports.
+## Why two agents
 
-The static analyzer scans the whole file. The model prompt is divided into chunks of up to about 7,000 source characters, with a small overlap to preserve context for local models. Run metadata records the number of requests, proposals, accepted findings, and evidence-gate rejections. Embeddings are optional and are generated locally; their index is rebuilt for each run. The project never sends code to a non-loopback host.
+| | Static analyzer | Local LLM |
+|---|---|---|
+| Strength | Precise and fast, never invents a line, explains the data flow | Generalises to patterns no rule was written for, any language |
+| Weakness | Finds only what a rule describes | A 3B model guesses wrong CWE ids and invents issues |
+| How SecureGuard compensates | RAG references explain each finding and give the fix | Checklist questions focus it; two gates reject unsupported claims |
 
-## Current coverage
+On the held-out benchmark (`benchmark/`), each agent alone and the combination are measured
+separately. The results are in the README.
 
-- Python untrusted input reaching `eval`/`exec`
-- Tainted values reaching shell-based subprocess calls or `os.system`/`os.popen`
-- Tainted SQL query strings passed to common `.execute()` methods
-- Untrusted data passed to `pickle` or unsafe YAML deserialization
-- Tainted values used in file paths
-- Tainted template source passed to `render_template_string`
-- Credential-like variable names assigned string literals
-- Additional findings proposed by the optional local model, gated by exact-line evidence
-- C/C++ use of unsafe buffer functions, unbounded `%s` input, shell calls, uncontrolled format strings, and tainted copy sizes
+## RAG details
+
+* **Records.** Two JSONL files are normalised into one schema: `cwe`, `title`, `description`,
+  `unsafe`, `safe`, `mitigation`, `keywords`, `lang`, `cves`. MITRE-style aliases
+  (`name/desc/bad/good`) are accepted.
+* **Chunks.** Every record field is split into chunks of at most 360 UTF-8 bytes with a
+  60-byte overlap, and each chunk is prefixed with `CWE-id title` (5,131 chunks).
+* **Embedding.** Chunks are sent to Ollama `/api/embed` with the `search_document:` prefix,
+  and queries with `search_query:` (the `nomic-embed-text` convention). The vectors are
+  L2-normalised.
+* **Index.** `secureguard/rag_index/<model>.f32` stores the float32 vectors, and `.json`
+  stores the metadata and a SHA-256 fingerprint of the model plus every chunk text. If the
+  knowledge base changes, the fingerprint no longer matches and the index is rebuilt
+  automatically.
+* **Search.** The query code is cut into up to 4 chunks. Each knowledge chunk scores
+  `max(cosine(query chunk, kb chunk))`. Results are filtered by language and the best chunk
+  per CWE is kept. The returned passage is shown in the report as "Retrieved passage".
+* **Fallback.** Without Ollama or without an index, BM25 keyword search is used. Nothing
+  else changes.
 
 ## Limits
 
-This is a classroom prototype, not a proof of safety. Python taint tracking is intraprocedural and conservative. C/C++ scanning is lexical, not compiler-backed, and does not fully model macros, aliases, pointer arithmetic, sanitizers, native extensions, or arbitrary control flow. A finding needs human review, and a clean report does not prove that code is vulnerability-free. RAG provides context; it does not train or fine-tune the model.
+* Python taint tracking is intraprocedural, and every function parameter counts as tainted.
+* C/C++ analysis is lexical (no compiler, no macros, no pointer aliasing).
+* Other languages rely on the pattern scan plus the model.
+* Findings are candidates for review. A clean report does not prove that the code is safe.

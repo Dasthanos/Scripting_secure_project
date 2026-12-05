@@ -54,7 +54,7 @@ def write(findings: list[dict[str, Any]], metadata: dict[str, Any], out_dir: Pat
     sarif = {
         "version": "2.1.0",
         "runs": [{"tool": {"driver": {
-            "name": "SecureGuard", "semanticVersion": "0.4.0",
+            "name": "SecureGuard", "semanticVersion": "1.0.0",
             "rules": list(rule_rows.values()),
         }}, "results": sarif_results}],
     }
@@ -79,7 +79,7 @@ def write(findings: list[dict[str, Any]], metadata: dict[str, Any], out_dir: Pat
              f"- Findings whose CWE was absent from the knowledge base: {metadata.get('missing_cwe_references', 0)}",
              f"- Duration: {metadata.get('elapsed_seconds', 'not recorded')} seconds", "",
              "> Findings are candidates for human review. Static patterns and LLM output do not prove exploitability.", ""]
-    if metadata.get("rag_search_method") == "embedding":
+    if metadata.get("rag_search_method") == "embedding" and metadata.get("rag_embedding_model"):
         lines[3:3] = [
             f"- Embedding model: {metadata['rag_embedding_model']}",
             f"- Indexed knowledge-base chunks: {metadata['rag_embedding_chunks']}",
@@ -93,7 +93,8 @@ def write(findings: list[dict[str, Any]], metadata: dict[str, Any], out_dir: Pat
         detector_labels = {
             "static-analysis": "Python AST analysis",
             "c-family-taint-analysis": "C/C++ source-to-sink analysis",
-            "local-llm": "Local Ollama model (accepted by evidence gate)",
+            "local-llm": "Local Ollama model (accepted by evidence + safe-pattern gates)",
+            "pattern-scan": "Pattern scan (Java/JS/PHP/Go/...)",
         }
         lines.extend(f"| {detector_labels.get(name, name)} | {count} |"
                      for name, count in sorted(detector_counts.items()))
@@ -106,6 +107,7 @@ def write(findings: list[dict[str, Any]], metadata: dict[str, Any], out_dir: Pat
                       f"- Model findings matching static findings: {model_metrics.get('duplicates_of_static', 0)}",
                       f"- Repeated model proposals: {model_metrics.get('duplicate_model_proposals', 0)}",
                       f"- Rejected by evidence gate: {model_metrics.get('rejected', 0)}",
+                      f"- Rejected by safe-pattern gate: {model_metrics.get('safe_pattern_rejections', 0)}",
                       f"- Ollama requests: {model_metrics.get('requests', 0)}"])
         reasons = model_metrics.get("rejection_reasons", {})
         if reasons:

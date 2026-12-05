@@ -1,0 +1,18 @@
+{
+  "model": "nomic-embed-text",
+  "dimensions": 768,
+  "count": 5131,
+  "fingerprint": "111ee73680df24aa9bdcfe039108fe3d3d88e066f5473f7ffaf9e178e573e109",
+  "knowledge_base_records": 1789,
+  "chunking": {
+    "size_bytes": 360,
+    "overlap_bytes": 60,
+    "fields": [
+      "description",
+      "mitigation",
+      "safe",
+      "unsafe",
+      "keywords"
+    ]
+  }
+}

@@ -1,139 +1,178 @@
-# SecureGuard: Offline Python and C/C++ Security Auditor
+# SecureGuard: Offline Agentic Vulnerability Scanner with Ollama RAG
 
-SecureGuard is a Secure Coding project that reviews Python and C/C++ source for risky data flows. Python is parsed with the built-in AST module. C/C++ uses a dependency-free lexical analyzer for common input-to-sink paths and unsafe APIs. The project also has a local RAG knowledge base and an optional Ollama review stage.
+SecureGuard finds security vulnerabilities in source code **without any internet connection**.
+An AST/taint **analyzer agent** and a local **LLM agent** (Qwen2.5-Coder 3B in Ollama) review
+the code independently. A **RAG agent** supplies knowledge to both from a locally embedded CWE
+knowledge base (`nomic-embed-text`), and two **gates** check every model claim against the
+real code before it reaches the report.
 
-## What it does
+| | |
+|---|---|
+| **Course** | CENG472 Secure Coding <!-- TODO: change if this group submits for Scripting Languages --> |
+| **Group No** | `TODO` |
+| **License** | [MIT](LICENSE) |
+| **RAG deliverable** | [`rag.zip`](rag.zip), with the tutorial [`RAG_TUTORIAL.md`](RAG_TUTORIAL.md) inside |
+| **Models** | `qwen2.5-coder:3b` (LLM), `nomic-embed-text` (embeddings), both open-weight and served by local Ollama |
 
-1. Parses Python with Python's built-in `ast` module and tracks simple flows from likely untrusted input to sensitive operations.
-2. Scans C/C++ for common input-to-sink paths, unsafe buffer APIs, shell execution, and format-string risks.
-3. Retrieves related CWE descriptions, code examples, mitigations, and CVE references from local JSON/JSONL knowledge bases using BM25; for static findings it looks up the exact CWE first.
-4. Optionally asks an Ollama model running on the same computer to review the file and retrieved references.
-5. Rejects model findings unless their CWE identifier is well formed and the quoted evidence exactly matches the source line or a distinctive fragment on it; reports separate accepted proposals from genuinely new model findings and duplicates.
-6. Writes Markdown, JSON findings, SARIF 2.1.0, and run metadata.
+## Group Members
 
-All runtime code uses the Python standard library. The model connection is restricted to localhost/loopback. RAG retrieves reference text; it does not train or fine-tune the model. The loader maps SecureGuard fields (`title`, `description`, `unsafe`, `safe`) and MITRE-style aliases (`name`, `desc`, `bad`, `good`, `lang`, `cves`) into one schema, filters examples by source language, and sends at most one top-ranked record per CWE.
+| # | Name Surname | Student No | Role |
+|---|---|---|---|
+| 1 | Dastan Talantbekov | 26118080905 | TODO |
+| 2 | TODO | TODO | TODO |
+| 3 | TODO | TODO | TODO |
 
-## Quick demo
+The suggested roles (analyzer, RAG, and LLM + evaluation) are described in
+[docs/TEAM_WORK_SPLIT.md](docs/TEAM_WORK_SPLIT.md).
 
-The bundled `samples/` folder contains four teaching examples: safer and intentionally vulnerable Python and C files. `--demo` scans those examples; it does not scan your computer or a separate project.
+---
 
-From this folder, scan the bundled examples with the local Ollama model:
+## Pipeline
+
+```
+source folder ──▶ 1. Analyzer agent   Python AST taint · C/C++ bounds, lifetimes, allocations · pattern scan (Java/JS/PHP/Go)
+                        │
+                        ▼
+                  2. RAG agent        exact CWE references · Ollama-embedded semantic search · per-function checklist
+                        │
+                        ▼
+                  3. LLM agent        qwen2.5-coder:3b reviews one function at a time, answers the checklist
+                        │
+                        ▼
+                  4. Gates            evidence must exist on the cited line · known safe forms rejected
+                        │
+                        ▼
+                  5. Reports          report.md · findings.json · findings.sarif (SARIF 2.1.0) · run.json
+```
+
+Full design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). RAG internals and the Ollama /
+Ubuntu / WSL setup: [RAG_TUTORIAL.md](RAG_TUTORIAL.md).
+
+**Detected by the analyzer:**
+* **Python:** SQL injection, OS command injection, eval/exec, pickle/YAML deserialization,
+  path traversal, Zip Slip, SSRF, XSS in Flask views, open redirect, XXE (lxml), unverified
+  JWT, weak random for secrets, disabled TLS verification, insecure `mktemp`, hard-coded
+  credentials, Flask debug mode.
+* **C/C++:** unbounded `strcpy`/`sprintf`/`gets`/`scanf("%s")`, uncontrolled format strings,
+  command injection (including through `snprintf`), tainted `memcpy` lengths, Heartbleed-style
+  over-reads, use-after-free, double free (with `goto` cleanup paths), integer overflow in
+  `malloc`, unchecked array indexes, off-by-one loops.
+
+**Any other language** is covered by the pattern scan and the LLM agent.
+
+## Results
+
+Measured on `benchmark/`: **17 vulnerable and 7 safe files** (Python and C), separate from
+`samples/` and without hint comments. A hit needs the right line **and** an accepted CWE id.
+Model: `qwen2.5-coder:3b` on a 4 GB GPU.
+
+**Benchmark 1:** `benchmark/cases`, 17 vulnerable + 7 safe files.
+
+| Mode | Detected (line + CWE) | False alarms in safe files | Other findings in vulnerable files | Time |
+|---|---|---|---|---|
+| Analyzer only (`--no-llm`) | **17 / 17** | 0 | 0 | 0.3 s |
+| LLM agent only (`--no-static`) | 11 / 17 | 0 | 3 | 273 s |
+| **Combined (default)** | **17 / 17** | **0** | 6 | 250 s |
+
+**Benchmark 2:** `benchmark/extra`, 10 vulnerable + 2 safe files. It was written **after** the
+rules were final and was **not** used to tune anything.
+
+| Mode | Detected | False alarms in safe files | Time |
+|---|---|---|---|
+| Analyzer only | 9 / 10 (missed: overflow computed on a separate line) | 0 | 0.2 s |
+| LLM agent only | 8 / 10 | 1 | 102 s |
+| **Combined (default)** | **10 / 10** | 1 (`snprintf(dst, cap, ...)` flagged by the model) | 75 s |
+
+On benchmark 2, the two agents complete each other: the model finds the `malloc` overflow that
+the analyzer misses, and the analyzer finds the injection and use-after-free that the model
+misses.
+
+* **Honest note:** the analyzer rules and the curated knowledge-base records were written for
+  these weakness classes, so the "analyzer" rows are optimistic for unseen code. The
+  **LLM-only** row (`--no-static`) uses no hand-written rule for these files and is the better
+  indicator of zero-day behaviour.
+* **RAG retrieval** (`benchmark/rag_eval.py`, correct CWE in the top 3 for whole-file
+  queries): MITRE catalogue alone 4/17 (BM25) and 4/17 (embeddings); curated records + MITRE 17/17 (BM25) and 15/17 (embeddings). This is why RAG supplies knowledge and questions but does not decide what is vulnerable.
+
+Reproduce:
 
 ```bash
-python3 secure_audit.py --demo --model qwen2.5-coder:3b --out demo_output
+python3 secure_audit.py benchmark/cases --out bench_out              # combined (default)
+python3 secure_audit.py benchmark/cases --no-static --out bench_llm  # LLM agent only
+python3 secure_audit.py benchmark/cases --no-llm --out bench_static  # analyzer only
+python3 benchmark/score.py bench_out/findings.json
+python3 secure_audit.py benchmark/extra --out extra_out && python3 benchmark/score.py extra_out/findings.json --truth benchmark/truth_extra.json
+python3 benchmark/rag_eval.py
 ```
 
-To demonstrate static analysis and RAG without calling Ollama:
+## Quick start
+
+Requirements: Python 3.9+ (standard library only) and [Ollama](https://ollama.com).
 
 ```bash
-python3 secure_audit.py --demo --no-llm --out demo_output
+ollama pull qwen2.5-coder:3b            # one time, needs internet
+ollama pull nomic-embed-text
+
+python3 secure_audit.py --doctor --embedding-model nomic-embed-text
+python3 secure_audit.py path/to/code --out out      # scan a file or folder
+open out/report.md                                  # or any Markdown viewer
 ```
 
-Or run the demo helper:
+| Option | Meaning |
+|---|---|
+| `--demo` | scan the bundled `samples/` (Python, C, JavaScript, PHP) |
+| `--model NAME` | Ollama model for the LLM agent (default `qwen2.5-coder:3b`) |
+| `--no-llm` | analyzer + RAG only (seconds, works without Ollama) |
+| `--no-static` | LLM agent only (to measure it) |
+| `--embedding-model NAME` | embedding model; default `auto` uses the saved index in `secureguard/rag_index/` |
+| `--bm25` | keyword retrieval, no embeddings |
+| `--build-index` | embed the knowledge base with Ollama and save the index |
+| `--kb FILE ...` | use other / additional knowledge-base files (JSONL or JSON) |
+
+Presentation: `./demo.sh` (guided, Enter between steps) and `python3 examples/rag_demo.py`.
+
+## Tests
 
 ```bash
-sh demo.sh
+python3 -m unittest discover -s tests
 ```
 
-Open `demo_output/report.md` to see the report. Each finding shows its source line, reason, fix guidance, and (when available) the exact CWE description and mitigation from the local knowledge base. `findings.json` contains structured findings, `findings.sarif` is for compatible code-scanning tools, and `run.json` records run/model diagnostics. The safe samples should normally have no static candidates; the vulnerable samples intentionally contain examples for the supported checks.
+There are 13 tests: rule pairs (vulnerable vs. safe twin) for Python and C, the evidence and
+safe-pattern gates, knowledge-base loading, the saved embedding index (with a fake embedder,
+so no Ollama is needed), and a regression check that the analyzer keeps 17/17 with no false
+alarms on the benchmark.
 
-## Use the local LLM
+## Repository layout
 
-Install Ollama and download a code model while internet access is available. For example:
-
-```bash
-ollama pull qwen2.5-coder:3b
+```
+secure_audit.py            entry point
+secureguard/
+  analyzer.py              Python AST taint analysis
+  c_family.py              C/C++ analysis: masking, scopes, taint, bounds, lifetimes
+  generic.py               pattern scan for Java, JS/TS, PHP, Go, ...
+  rag.py, embeddings.py    knowledge base, Ollama embeddings, saved index, BM25
+  checklist.py             RAG-driven checklist for the model
+  units.py                 split files into functions for the model
+  llm.py                   Ollama client, checklist prompt, evidence gate
+  sanitizers.py            safe-pattern gate
+  pipeline.py, report.py   orchestration and reports
+  kb_secureguard.jsonl     curated knowledge (20 records, Python + C, unsafe/safe code)
+  kb_mitre_cwe.jsonl       MITRE CWE catalogue (1,769 records)
+  rag_index/               saved nomic-embed-text vectors (5,131 chunks x 768)
+benchmark/                 held-out cases, truth.json, score.py, rag_eval.py
+examples/rag_demo.py       RAG step by step
+samples/                   demo files
+tests/                     unit tests
+tools/make_rag_zip.py      builds rag.zip
+docs/                      architecture, team split, demo script (EN/TR), overview (RU)
 ```
 
-Check that Ollama is reachable and the model is installed:
+## Limits
 
-```bash
-python3 secure_audit.py --doctor --model qwen2.5-coder:3b
-```
+Findings are candidates for human review. Python taint tracking stays inside one function,
+and C/C++ analysis is lexical (no compiler, macros or aliasing). For other languages the tool
+depends on the 3B model. A clean report does not prove that code is secure.
 
-After the model is on the computer, the audit can run without internet. Start Ollama, then run:
+## License
 
-```bash
-python3 secure_audit.py samples/vulnerable_app.py --model qwen2.5-coder:3b --out demo_output
-```
-
-The default endpoint is `http://localhost:11434`. The project refuses a non-loopback Ollama host so source code is not sent to a remote service. If Ollama or the selected model is unavailable, AST and RAG analysis still complete and the run metadata records that the LLM stage was unavailable. `--no-llm` disables the model stage explicitly. The report distinguishes model proposals, proposals accepted by the evidence gate, duplicates of static findings, and unique findings added by the model. A connected model can return zero proposals.
-
-## Use chunking and semantic retrieval
-
-The default retrieval method is BM25, which runs without Ollama in `--no-llm` mode. Select a locally installed embedding model
-to index the CWE knowledge base for semantic search. For example:
-
-```sh
-ollama pull all-minilm
-python3 secure_audit.py --doctor --no-llm --embedding-model all-minilm
-python3 secure_audit.py --demo --no-llm --embedding-model all-minilm --out demo_embedding
-```
-
-Keep an Ollama version that supports `/api/embed` running while scanning. In this command, `--no-llm` disables generative code review.
-The embedding model still runs locally. Remove `--no-llm` to also use a separately installed chat model.
-
-For semantic retrieval, SecureGuard splits each record's description, mitigation, examples,
-and keywords into chunks of up to 360 UTF-8 bytes with up to 60 bytes of overlap. It keeps
-the CWE and record field with each chunk. Ollama embeds the chunks and the search query with
-the same model. SecureGuard ranks chunks by cosine similarity and keeps the highest-scoring
-chunk per CWE, filtered by source language. Exact CWE lookups still take priority where the
-analyzer supplied an ID.
-
-The index is built per run. `run.json` includes the model name, chunk count and vector dimensions.
-Findings that use semantic retrieval record the matched passage in `findings.json` and `report.md`.
-If the requested embedding model cannot run, the command reports an error. Run without
-`--embedding-model` to use BM25.
-
-## Use another local knowledge base
-
-The `--kb` option accepts one or more JSONL files (one JSON object per line), a JSON array, or a JSON object containing a record list. You can merge the bundled notes with a larger CWE database:
-
-```bash
-python3 secure_audit.py --demo --model qwen2.5-coder:3b \\
-  --kb secureguard/knowledge_base.jsonl secureguard/knowledge_base_full.jsonl \\
-  --out demo_output
-```
-
-Copy the extra file to `secureguard/knowledge_base_full.jsonl`, or pass its existing path. The loader recognizes common field names, skips malformed rows, removes exact duplicates, and prefers records matching the scanned language. Python, C, C++, and language-neutral CWE records are relevant to this project. A larger knowledge base adds reference context; it does not automatically add static-analysis rules or match installed dependency versions against CVEs. Use `--rag-limit 1` through `--rag-limit 10` to change the maximum number of distinct CWE references per file; the default is 4.
-
-## Scan your own code
-
-```bash
-python3 secure_audit.py /path/to/your_file.py --model qwen2.5-coder:3b --out audit_output
-python3 secure_audit.py /path/to/your/source_project --model qwen2.5-coder:3b --out audit_output
-```
-
-Replace the example path with the real file or project folder. A directory scan includes supported source files under that directory. Supported extensions are `.py`, `.c`, `.h`, `.cc`, `.cpp`, `.cxx`, `.hpp`, and `.hxx`. Reports are written to `audit_output/report.md`, `audit_output/findings.json`, `audit_output/findings.sarif`, and `audit_output/run.json` unless `--out` is changed.
-
-## Current checks
-
-- User or request data reaching `eval()` / `exec()`
-- Tainted values reaching `subprocess` with `shell=True`, `os.system()`, or `os.popen()`
-- Tainted query text reaching common database `.execute()` calls
-- Untrusted data passed to `pickle` or unsafe YAML loading
-- Tainted values used as file paths or template source
-- Credential-like variable names assigned string literals
-- Disabled TLS verification (HTTP client flags, unverified SSL contexts, and explicit `CERT_NONE` / hostname-check assignments)
-- Unsafe `tempfile.mktemp()` use and potentially weak hash functions
-- C/C++ unsafe buffer functions (`gets`, `strcpy`, `strcat`, `sprintf`), unbounded `%s` input, shell commands, and tainted copy lengths
-- Additional findings proposed by the optional local model, subject to evidence validation
-
-## Project files
-
-- `secureguard/analyzer.py` — Python AST analysis and language dispatch
-- `secureguard/c_family.py` — C/C++ lexical source-to-sink analysis
-- `secureguard/rag.py` — offline BM25 retrieval
-- `secureguard/llm.py` — localhost-only Ollama client and evidence gate
-- `secureguard/pipeline.py` — agent-style orchestration
-- `secureguard/report.py` — Markdown and JSON reports
-- `findings.sarif` — standard machine-readable SARIF output
-- `secureguard/knowledge_base.jsonl` — local CWE notes and safer code patterns
-- `samples/` — intentionally vulnerable and safer examples
-- `docs/` — architecture and bilingual demo script
-- `docs/TEAM_WORK_SPLIT.md` — parallel work suggestion for a three-person team
-- `docs/PROJECT_OVERVIEW_RU.md` — Russian guide to the project, commands, and report
-
-## Limitations
-
-This is a classroom prototype, not a proof of safety. Python taint tracking is conservative and intraprocedural. The C/C++ adapter is lexical rather than a full compiler AST, so it may miss macro, alias, pointer, and control-flow behavior. Neither analyzer fully models sanitizers, native libraries, or arbitrary control flow. False positives and missed issues are possible. A clean report does not prove that code is secure. Review every finding and describe these limits during the presentation.
+[MIT](LICENSE)

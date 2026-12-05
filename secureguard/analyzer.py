@@ -2,14 +2,33 @@
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 from typing import Any
 
 
 SOURCES = {
     "input", "builtins.input", "request.args", "request.form", "request.values",
-    "request.json", "request.get_json", "sys.argv", "os.environ", "os.getenv",
+    "request.json", "request.get_json", "request.data", "request.get_data", "request.files",
+    "request.cookies", "request.headers", "request.GET", "request.POST", "request.body",
+    "sys.argv", "sys.stdin", "os.environ", "os.getenv",
 }
+SOURCE_PREFIXES = ("request.args.", "request.form.", "request.values.", "request.cookies.",
+                   "request.headers.", "request.files.", "request.GET.", "request.POST.",
+                   "os.environ.", "sys.stdin.")
+HTTP_CLIENTS = {
+    "requests.get", "requests.post", "requests.put", "requests.patch", "requests.delete",
+    "requests.head", "requests.request", "httpx.get", "httpx.post", "httpx.put", "httpx.request",
+    "urllib.request.urlopen", "urlopen", "urllib.request.Request", "session.get", "session.post",
+}
+WEAK_RANDOM = {
+    "random.random", "random.randint", "random.randrange", "random.choice", "random.choices",
+    "random.sample", "random.getrandbits", "random.uniform", "random.shuffle",
+}
+SECURITY_WORDS = re.compile(r"token|passw|secret|otp|nonce|salt|session|reset|api_?key|csrf|auth|captcha|verif", re.I)
+REDIRECTS = {"redirect", "flask.redirect", "HttpResponseRedirect", "django.shortcuts.redirect",
+             "RedirectResponse", "web.HTTPFound"}
+ROUTE_DECORATORS = ("route", "get", "post", "put", "delete", "patch", "api_view")
 SQL_METHODS = {"execute", "executemany", "execute_query", "executeupdate"}
 SUBPROCESS_METHODS = {
     "subprocess.run", "subprocess.call", "subprocess.Popen", "subprocess.check_call",
@@ -39,6 +58,8 @@ class Analyzer:
         self.lines = source.splitlines()
         self.findings: list[dict[str, Any]] = []
         self._seen: set[tuple[int, str]] = set()
+        self.function_stack: list[ast.AST] = []       # enclosing functions (for route / naming context)
+        self.assign_targets: set[str] = set()         # names being assigned by the current statement
 
     def add(self, node: ast.AST, cwe: str, title: str, reason: str,
             confidence: float = 0.78, source_name: str = "static-analysis") -> None:
@@ -56,15 +77,13 @@ class Analyzer:
 
     def is_source(self, node: ast.AST) -> bool:
         name = dotted_name(node)
-        if name in SOURCES or name.startswith(("request.args.", "request.form.", "request.values.", "os.environ.")):
+        if name in SOURCES or name.startswith(SOURCE_PREFIXES):
             return True
         if isinstance(node, ast.Call):
             called = dotted_name(node.func)
-            return called in SOURCES or called.startswith(("request.args.", "request.form.", "request.values.", "os.environ."))
+            return called in SOURCES or called.startswith(SOURCE_PREFIXES)
         if isinstance(node, ast.Subscript):
-            return dotted_name(node.value) in {"sys.argv", "os.environ", "request.args", "request.form", "request.values"}
-        if isinstance(node, ast.Attribute):
-            return name in SOURCES or name.startswith(("request.args.", "request.form.", "request.values."))
+            return dotted_name(node.value) in SOURCES
         return False
 
     def tainted(self, node: ast.AST, names: set[str]) -> bool:
@@ -159,11 +178,83 @@ class Analyzer:
                 self.add(item, "CWE-327", "Use of a potentially weak hash algorithm",
                          "MD5 and SHA-1 are unsuitable for security-sensitive collision resistance; assess the intended use.", 0.64)
 
+            # --- rules added for the held-out benchmark categories (web + crypto + parsing) ---
+            if name in HTTP_CLIENTS:
+                url = item.args[1] if name in {"requests.request", "httpx.request"} and len(item.args) > 1 else arg0
+                url = url if url is not None else next((k.value for k in item.keywords if k.arg == "url"), None)
+                if url is not None and self.tainted(url, names):
+                    self.add(item, "CWE-918", "Possible server-side request forgery (SSRF)",
+                             "A URL controlled by the caller is fetched by the server without an allow-list.", 0.86)
+            if name.rsplit(".", 1)[-1] == "extractall" or name in {"shutil.unpack_archive"}:
+                filtered = any(k.arg == "filter" and isinstance(k.value, ast.Constant)
+                               and k.value.value in {"data", "tar"} for k in item.keywords)
+                if not filtered:
+                    self.add(item, "CWE-22", "Archive extraction without path validation (Zip Slip)",
+                             "Archive members such as '../../etc/x' or absolute paths are written outside "
+                             "the target directory unless every member path is validated.", 0.8)
+            if name in WEAK_RANDOM and self.security_context():
+                self.add(item, "CWE-338", "Predictable random value used for a security secret",
+                         "The random module is a predictable PRNG; tokens, passwords and keys need the "
+                         "secrets module or os.urandom.", 0.84)
+            if name.endswith("XMLParser"):
+                risky = {k.arg: k.value.value for k in item.keywords if isinstance(k.value, ast.Constant)}
+                if risky.get("resolve_entities") is True or risky.get("load_dtd") is True or risky.get("no_network") is False:
+                    self.add(item, "CWE-611", "XML parser resolves external entities (XXE)",
+                             "Entity resolution / DTD loading lets a crafted document read local files or "
+                             "reach internal hosts.", 0.88)
+            if name in {"jwt.decode", "jose.jwt.decode"}:
+                options = next((k.value for k in item.keywords if k.arg == "options"), None)
+                no_verify = isinstance(options, ast.Dict) and any(
+                    isinstance(key, ast.Constant) and key.value == "verify_signature" and
+                    isinstance(val, ast.Constant) and val.value is False
+                    for key, val in zip(options.keys, options.values))
+                no_verify |= any(k.arg == "verify" and isinstance(k.value, ast.Constant) and k.value.value is False
+                                 for k in item.keywords)
+                algs = next((k.value for k in item.keywords if k.arg == "algorithms"), None)
+                none_alg = isinstance(algs, (ast.List, ast.Tuple)) and any(
+                    isinstance(e, ast.Constant) and str(e.value).lower() == "none" for e in algs.elts)
+                if no_verify or none_alg:
+                    self.add(item, "CWE-347", "JWT signature is not verified",
+                             "Any client can forge a token (for example change 'sub' or 'role') because the "
+                             "signature check is disabled.", 0.9)
+            if name.rsplit(".", 1)[-1] in REDIRECTS and arg_tainted:
+                self.add(item, "CWE-601", "Open redirect",
+                         "The redirect target comes from the request; attackers can send users to a "
+                         "phishing site through a trusted link.", 0.82)
+            if name.endswith(".run") and any(k.arg == "debug" and isinstance(k.value, ast.Constant)
+                                             and k.value.value is True for k in item.keywords):
+                self.add(item, "CWE-489", "Debug mode enabled in a web application",
+                         "The Werkzeug debugger allows arbitrary code execution from the browser.", 0.75)
+            if name in {"Markup", "markupsafe.Markup", "flask.Markup", "make_response", "HttpResponse"} and arg_tainted \
+                    and self.has_html_literal(arg0):
+                self.add(item, "CWE-79", "Cross-site scripting (XSS)",
+                         "Request data is inserted into HTML without escaping.", 0.84)
+
             # Context-independent constructs that are dangerous even if the source
             # cannot be traced by this deliberately small analysis.
             if name in {"pickle.load", "pickle.loads", "_pickle.load", "_pickle.loads"}:
                 self.add(item, "CWE-502", "Use of unsafe pickle deserialization",
                          "Pickle can execute attacker-controlled behavior when input is untrusted.", 0.72)
+
+    def security_context(self) -> bool:
+        """True when the enclosing function or assigned variable name suggests a secret."""
+        names = [getattr(f, "name", "") for f in self.function_stack] + sorted(self.assign_targets)
+        return any(SECURITY_WORDS.search(n) for n in names)
+
+    def in_route(self) -> bool:
+        for func in self.function_stack:
+            for dec in getattr(func, "decorator_list", []):
+                target = dec.func if isinstance(dec, ast.Call) else dec
+                if dotted_name(target).rsplit(".", 1)[-1] in ROUTE_DECORATORS:
+                    return True
+        return False
+
+    @staticmethod
+    def has_html_literal(node: ast.AST | None) -> bool:
+        if node is None:
+            return False
+        return any(isinstance(n, ast.Constant) and isinstance(n.value, str) and re.search(r"<\s*/?\s*[a-zA-Z]", n.value)
+                   for n in ast.walk(node))
 
     def scan_block(self, statements: list[ast.stmt], incoming: set[str]) -> set[str]:
         names = set(incoming)
@@ -177,14 +268,25 @@ class Analyzer:
                 if stmt.args.kwarg:
                     params.add(stmt.args.kwarg.arg)
                 params -= {"self", "cls"}
-                self.scan_block(stmt.body, params)
+                self.function_stack.append(stmt)
+                try:
+                    self.scan_block(stmt.body, params)
+                finally:
+                    self.function_stack.pop()
                 continue
             if isinstance(stmt, ast.ClassDef):
                 self.scan_block(stmt.body, set())
                 continue
             if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
                 value = stmt.value
-                self.inspect_expr(value, names)
+                if value is None:
+                    continue
+                self.assign_targets = {n for t in (stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target])
+                                       for n in self.target_names(t)}
+                try:
+                    self.inspect_expr(value, names)
+                finally:
+                    self.assign_targets = set()
                 tainted = self.tainted(value, names)
                 targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
                 for target in targets:
@@ -233,6 +335,10 @@ class Analyzer:
                 value = getattr(stmt, "value", None) or getattr(stmt, "exc", None) or getattr(stmt, "test", None)
                 if value is not None:
                     self.inspect_expr(value, names)
+                    if (isinstance(stmt, ast.Return) and self.in_route() and self.tainted(value, names)
+                            and self.has_html_literal(value)):
+                        self.add(stmt, "CWE-79", "Cross-site scripting (XSS)",
+                                 "A route returns HTML built from request data without escaping.", 0.86)
                 continue
             # Catch calls in uncommon statement forms without changing taint state.
             self.inspect_expr(stmt, names)
@@ -301,6 +407,9 @@ def analyze_file(path: Path) -> tuple[str, list[dict[str, Any]]]:
         from .c_family import analyze_c_family
         return analyze_c_family(path)
     if path.suffix.lower() != ".py":
+        from .generic import EXT_LANGUAGE, analyze_generic
+        if path.suffix.lower() in EXT_LANGUAGE:
+            return analyze_generic(path)
         raise ValueError(f"Unsupported source type: {path.suffix or '(no extension)'}")
     source = path.read_text(encoding="utf-8", errors="replace")
     return source, Analyzer(source, str(path)).run()

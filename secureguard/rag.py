@@ -7,9 +7,11 @@ SecureGuard's canonical shape at load time.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
+from array import array
 from collections import Counter
 from operator import mul
 from pathlib import Path
@@ -34,7 +36,9 @@ LANG_ALIASES = {
 }
 EXT_LANG = {
     ".py": "python", ".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp",
-    ".cxx": "cpp", ".hpp": "cpp", ".hxx": "cpp",
+    ".cxx": "cpp", ".hpp": "cpp", ".hxx": "cpp", ".java": "java", ".js": "javascript",
+    ".mjs": "javascript", ".cjs": "javascript", ".ts": "javascript", ".php": "php", ".go": "go",
+    ".cs": "csharp", ".rb": "ruby", ".kt": "kotlin", ".rs": "rust", ".swift": "swift", ".scala": "scala",
 }
 RECORD_LIST_KEYS = ("records", "entries", "items", "weaknesses", "knowledge_base", "data")
 
@@ -225,6 +229,7 @@ class LocalRAG:
         self.embedder: OllamaEmbedder | None = None
         self.embedding_chunks: list[tuple[int, str, int, str]] = []
         self.embedding_vectors = []
+        self.index_source = ""
         self.docs: list[Counter[str]] = []
         self.doc_lengths: list[int] = []
         df: Counter[str] = Counter()
@@ -302,9 +307,10 @@ class LocalRAG:
 
         return {**min(candidates, key=rank), "score": 100.0, "retrieval_method": "exact_cwe"}
 
-    def index_embeddings(self, embedder: OllamaEmbedder) -> int:
+    def embedding_chunks_plan(self) -> tuple[list[tuple[int, str, int, str]], list[str]]:
+        """Deterministic chunk list: (record index, field, chunk number, text) + the text sent to the model."""
         chunks: list[tuple[int, str, int, str]] = []
-        texts = []
+        texts: list[str] = []
         for index, row in enumerate(self.records):
             title = text_chunks(row["title"], size=100, overlap=0)[0]
             heading = f"{row['cwe']} {title}"
@@ -316,13 +322,74 @@ class LocalRAG:
             if len(chunks) == first_chunk:
                 chunks.append((index, "title", 1, heading))
                 texts.append(heading)
-        self.embedding_vectors = embedder.embed(texts)
-        self.embedding_chunks = chunks
-        self.embedder = embedder
+        return chunks, texts
+
+    @staticmethod
+    def _index_files(index_dir: Path, model: str) -> tuple[Path, Path]:
+        stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", model)
+        return Path(index_dir) / f"{stem}.json", Path(index_dir) / f"{stem}.f32"
+    # one index per embedding model; the fingerprint inside decides whether it is still valid
+
+    def index_embeddings(self, embedder: OllamaEmbedder, index_dir: Path | None = None, log=None) -> int:
+        """Embed every chunk (or load the cached vectors) and switch search to embeddings.
+
+        The cache is valid only for the same model and the same chunk texts (SHA-256 fingerprint),
+        so editing the knowledge base automatically triggers a rebuild."""
+        chunks, texts = self.embedding_chunks_plan()
+        fingerprint = hashlib.sha256(("\x1f".join([embedder.model, embedder.prefix("document")] + texts))
+                                     .encode("utf-8")).hexdigest()
+        if index_dir is not None:
+            meta_path, vec_path = self._index_files(index_dir, embedder.model)
+            if meta_path.exists() and vec_path.exists():
+                meta = json.loads(meta_path.read_text())
+                if meta.get("fingerprint") == fingerprint and meta.get("count") == len(chunks):
+                    flat = array("f")
+                    with open(vec_path, "rb") as fh:
+                        flat.fromfile(fh, meta["count"] * meta["dimensions"])
+                    dim = meta["dimensions"]
+                    self.embedding_vectors = [flat[i * dim:(i + 1) * dim] for i in range(meta["count"])]
+                    self.embedding_chunks, self.embedder = chunks, embedder
+                    embedder.dimensions = dim
+                    self.index_source = f"loaded from {meta_path.name}"
+                    return len(chunks)
+                if log:
+                    log("[RAG] cached embedding index is outdated (knowledge base or model changed); rebuilding")
+        if log:
+            log(f"[RAG] embedding {len(texts)} knowledge-base chunks with {embedder.model} (one-time)")
+        self.embedding_vectors = embedder.embed(
+            texts, kind="document",
+            progress=(lambda done, total: log(f"[RAG]   {done}/{total} chunks")) if log else None)
+        self.embedding_chunks, self.embedder = chunks, embedder
+        self.index_source = "built now"
+        if index_dir is not None:
+            meta_path, vec_path = self._index_files(index_dir, embedder.model)
+            meta_path.parent.mkdir(parents=True, exist_ok=True)
+            flat = array("f")
+            for vector in self.embedding_vectors:
+                flat.extend(vector)
+            with open(vec_path, "wb") as fh:
+                flat.tofile(fh)
+            meta_path.write_text(json.dumps({
+                "model": embedder.model, "dimensions": embedder.dimensions, "count": len(chunks),
+                "fingerprint": fingerprint, "knowledge_base_records": len(self.records),
+                "chunking": {"size_bytes": 360, "overlap_bytes": 60,
+                             "fields": ["description", "mitigation", "safe", "unsafe", "keywords"]},
+            }, indent=2))
+            self.index_source = f"built now and saved to {meta_path.name}"
         return len(chunks)
 
+    @staticmethod
+    def saved_index_models(index_dir: Path) -> list[str]:
+        out = []
+        for meta in sorted(Path(index_dir).glob("*.json")) if Path(index_dir).exists() else []:
+            try:
+                out.append(json.loads(meta.read_text())["model"])
+            except (ValueError, KeyError, OSError):
+                continue
+        return out
+
     def _search_embeddings(self, query: str, limit: int, lang: str) -> list[dict[str, Any]]:
-        query_vectors = self.embedder.embed(text_chunks(query))
+        query_vectors = self.embedder.embed(text_chunks(query)[:4], kind="query")
         if not query_vectors:
             return []
         best_by_cwe: dict[str, tuple[float, int]] = {}

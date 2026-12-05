@@ -6,42 +6,63 @@ from pathlib import Path
 from typing import Any
 
 from .analyzer import analyze_file
+from .checklist import build_checklist
 from .embeddings import OllamaEmbedder
-from .llm import LocalModelError, OllamaAuditor, validate_model_findings
+from .llm import LocalModelError, OllamaAuditor, severity_for, validate_model_findings
 from .rag import LocalRAG, language_for_path
 from .report import write
+from .sanitizers import known_safe, relocate
+from .units import units_for
 
 
 SKIP_DIRS = {
     ".git", ".idea", ".vscode", ".venv", "venv", "__pycache__", "node_modules", "build", "dist",
     ".tox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "audit_output",
 }
-SOURCE_EXTENSIONS = {".py", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hxx"}
+STATIC_EXTENSIONS = {".py", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hxx"}
+# Other languages get the light regex scan + the local model (no full static analyzer).
+LLM_EXTENSIONS = {".java", ".js", ".mjs", ".cjs", ".ts", ".php", ".go", ".cs", ".rb", ".kt", ".rs",
+                  ".swift", ".scala"}
+SOURCE_EXTENSIONS = STATIC_EXTENSIONS | LLM_EXTENSIONS
 
 
 def source_files(path: Path) -> list[Path]:
     if path.is_file():
         if path.suffix.lower() not in SOURCE_EXTENSIONS:
-            raise ValueError("Supported source types are Python (.py) and C/C++ (.c, .h, .cpp, .hpp, .cc, .cxx, .hxx).")
+            raise ValueError("Supported source types: Python and C/C++ (full static analysis) and "
+                             + ", ".join(sorted(LLM_EXTENSIONS)) + " (pattern scan + local model).")
         return [path]
     files = sorted(p for p in path.rglob("*") if p.is_file() and p.suffix.lower() in SOURCE_EXTENSIONS
                    and not any(part in SKIP_DIRS for part in p.parts))
     if not files:
-        raise ValueError(f"No supported Python or C/C++ source files found under: {path}")
+        raise ValueError(f"No supported source files found under: {path}")
     return files
 
 
 def run(path: Path, out_dir: Path, kb_path: Path | list[Path], model_name: str | None,
         host: str, timeout: int, log=print, rag_limit: int = 4,
-        embedding_model: str | None = None) -> list[dict[str, Any]]:
+        embedding_model: str | None = None, static: bool = True,
+        index_dir: Path | None = None) -> list[dict[str, Any]]:
     start = time.time()
     files = source_files(path)
     rag = LocalRAG.from_files(kb_path if isinstance(kb_path, list) else [kb_path])
     embedding_chunks = 0
+    if embedding_model == "auto":
+        saved = LocalRAG.saved_index_models(index_dir) if index_dir else []
+        embedding_model = saved[0] if saved else None
+        if not saved:
+            log("[RAG] no saved embedding index -> BM25 keyword search "
+                "(build one with: python3 secure_audit.py --build-index)")
     if embedding_model:
-        log(f"[RAG] Indexing knowledge-base chunks with {embedding_model}")
-        embedding_chunks = rag.index_embeddings(OllamaEmbedder(embedding_model, host, timeout))
-        log(f"[RAG] Indexed {embedding_chunks} chunks ({rag.embedder.dimensions} dimensions)")
+        try:
+            embedder = OllamaEmbedder(embedding_model, host, timeout)
+            embedder.embed(["ping"], kind="query")            # model installed and Ollama running?
+            embedding_chunks = rag.index_embeddings(embedder, index_dir, log=log)
+            log(f"[RAG] semantic search: {embedding_chunks} chunks x {rag.embedder.dimensions} dims "
+                f"({embedding_model}, {rag.index_source})")
+        except LocalModelError as exc:
+            log(f"[RAG] embedding model unavailable ({exc}) -> BM25 keyword search")
+            embedding_model, rag.embedder = None, None
     model = OllamaAuditor(model_name, host=host, timeout=timeout) if model_name else None
     findings: list[dict[str, Any]] = []
     llm_status = "disabled" if model is None else "ready"
@@ -49,7 +70,7 @@ def run(path: Path, out_dir: Path, kb_path: Path | list[Path], model_name: str |
     model_metrics: dict[str, Any] = {
         "proposed": 0, "accepted": 0, "rejected": 0, "requests": 0,
         "duplicates_of_static": 0, "duplicate_model_proposals": 0, "unique_additions": 0,
-        "rejection_reasons": {}, "evidence_match_modes": {},
+        "rejection_reasons": {}, "evidence_match_modes": {}, "safe_pattern_rejections": 0,
     }
     rag_retrievals = 0
     exact_cwe_references = 0
@@ -62,12 +83,15 @@ def run(path: Path, out_dir: Path, kb_path: Path | list[Path], model_name: str |
     for index, file in enumerate(files, 1):
         log(f"[Source analysis {index}/{len(files)}] {file} ({file.suffix.lower()})")
         source, static_findings = analyze_file(file)
+        if not static:
+            static_findings = []
         file_language = language_for_path(file)
         log(f"  static candidates: {len(static_findings)}")
         # Retrieval enriches both static findings and the optional whole-file LLM review.
         file_refs = rag.search(source, limit=rag_limit, lang=file_language)
         rag_retrievals += len(file_refs)
         for item in static_findings:
+            item.setdefault("severity", severity_for(item.get("cwe", "")))
             exact_ref = rag.lookup_cwe(item.get("cwe", ""), lang=file_language)
             refs = [exact_ref] if exact_ref else rag.search(
                 item.get("cwe", "") + " " + item.get("title", "") + " " + item.get("evidence", ""),
@@ -83,11 +107,14 @@ def run(path: Path, out_dir: Path, kb_path: Path | list[Path], model_name: str |
             findings.append(item)
         if model is not None and not llm_error:
             try:
-                log("  local LLM auditor: reviewing source with retrieved references")
-                preferred_cwes = [item.get("cwe", "") for item in static_findings]
-                retrieved = rag.context(source, limit=rag_limit, lang=file_language,
-                                        preferred_cwes=preferred_cwes, search_hits=file_refs)
-                model_rows = model.audit(source, str(file), retrieved, static_findings)
+                units = units_for(source, file_language)
+                log(f"  local LLM auditor: {len(units)} unit(s), RAG checklist per unit")
+
+                def checklist_for(code, exclude, _lang=file_language):
+                    return build_checklist(rag, code, _lang, exclude)
+
+                model_rows = model.audit_units(source, str(file), file_language, units, checklist_for,
+                                               static_findings, log=log)
                 model_metrics["requests"] += model.last_audit_chunks
                 gate: dict[str, Any] = {}
                 validated = validate_model_findings(model_rows, source, str(file), diagnostics=gate)
@@ -100,6 +127,29 @@ def run(path: Path, out_dir: Path, kb_path: Path | list[Path], model_name: str |
                 for mode, count in gate["evidence_match_modes"].items():
                     model_metrics["evidence_match_modes"][mode] = (
                         model_metrics["evidence_match_modes"].get(mode, 0) + count)
+                source_lines = source.splitlines()
+                kept = []
+                for item in validated:
+                    line_no = relocate(item["cwe"], int(item["line"]), source_lines)
+                    if line_no != item["line"]:
+                        item["line"], item["evidence"] = line_no, source_lines[line_no - 1].strip()
+                    why_safe = known_safe(item["cwe"], source_lines[line_no - 1], file_language,
+                                          "\n".join(source_lines[:line_no - 1]),
+                                          "\n".join(source_lines[line_no:line_no + 3]))
+                    if why_safe:
+                        model_metrics["safe_pattern_rejections"] += 1
+                        log(f"    safe-pattern gate dropped {item['cwe']} line {line_no}: {why_safe}")
+                    else:
+                        kept.append(item)
+                # one model finding per line: static findings win, otherwise the first (checklist order)
+                static_lines = {int(f.get("line", 0)) for f in static_findings}
+                per_line: dict[int, dict[str, Any]] = {}
+                for item in kept:
+                    if int(item["line"]) in static_lines:
+                        model_metrics["duplicates_of_static"] += 1
+                        continue
+                    per_line.setdefault(int(item["line"]), item)
+                validated = list(per_line.values())
                 if gate["proposed"] == 0:
                     log("  model returned 0 candidate findings")
                 else:

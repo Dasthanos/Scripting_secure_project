@@ -21,15 +21,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--demo", action="store_true", help="scan the bundled safe and vulnerable sample files")
     parser.add_argument("--out", type=Path, default=Path("audit_output"), help="report output directory")
     parser.add_argument("--kb", type=Path, nargs="+",
-                        default=[Path(__file__).with_name("knowledge_base.jsonl")],
+                        default=[Path(__file__).with_name("kb_secureguard.jsonl"),
+                                 Path(__file__).with_name("kb_mitre_cwe.jsonl")],
                         help="one or more offline JSONL/JSON CWE knowledge bases to merge")
     parser.add_argument("--rag-limit", type=int, default=4,
                         help="maximum distinct CWE references retrieved per source file (1-10)")
     parser.add_argument("--model", default="qwen2.5-coder:3b", help="installed local Ollama model")
-    parser.add_argument("--embedding-model", help="local Ollama model for chunk-based semantic retrieval")
+    parser.add_argument("--embedding-model", default="auto",
+                        help="local Ollama embedding model for semantic RAG; 'auto' (default) uses a saved "
+                             "index from --index-dir when one exists, otherwise BM25")
+    parser.add_argument("--bm25", action="store_true", help="force keyword (BM25) retrieval, no embeddings")
+    parser.add_argument("--index-dir", type=Path, default=Path(__file__).with_name("rag_index"),
+                        help="folder for the saved embedding index (default: secureguard/rag_index)")
+    parser.add_argument("--build-index", action="store_true",
+                        help="embed the knowledge base with --embedding-model (default nomic-embed-text), "
+                             "save the index and exit")
     parser.add_argument("--host", default="http://localhost:11434", help="local Ollama endpoint")
     parser.add_argument("--timeout", type=int, default=180, help="local model request timeout in seconds")
     parser.add_argument("--no-llm", action="store_true", help="disable Ollama code review; an explicitly selected embedding model can still run")
+    parser.add_argument("--no-static", action="store_true",
+                        help="skip the static analyzers (measure the local model agent on its own)")
     parser.add_argument("--doctor", action="store_true", help="check local Ollama and whether the selected model is installed")
     args = parser.parse_args(argv)
     if args.doctor:
@@ -40,15 +51,26 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Ollama is available at {args.host}.")
         print("Installed models: " + (", ".join(models) if models else "none"))
         selected_models = []
-        if not args.no_llm or not args.embedding_model:
+        if not args.no_llm or args.embedding_model in (None, "auto"):
             selected_models.append(args.model)
-        if args.embedding_model:
+        if args.embedding_model and args.embedding_model != "auto":
             selected_models.append(args.embedding_model)
         for selected in selected_models:
             if selected not in models and f"{selected}:latest" not in models:
                 print(f"Selected model is missing: {selected}")
                 return 1
             print(f"Selected model is installed: {selected}")
+        return 0
+    if args.build_index:
+        from .embeddings import OllamaEmbedder
+        from .rag import LocalRAG
+        model = "nomic-embed-text" if args.embedding_model == "auto" else args.embedding_model
+        rag = LocalRAG.from_files(args.kb)
+        try:
+            count = rag.index_embeddings(OllamaEmbedder(model, args.host, args.timeout), args.index_dir, log=print)
+        except LocalModelError as exc:
+            parser.error(f"{exc}  (is Ollama running? did you run 'ollama pull {model}'?)")
+        print(f"[RAG] index ready: {count} chunks x {rag.embedder.dimensions} dimensions, {rag.index_source}")
         return 0
     if args.demo and args.path is not None:
         parser.error("use either --demo or a source path, not both")
@@ -67,7 +89,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--rag-limit must be between 1 and 10")
     try:
         run(scan_path, args.out, args.kb, None if args.no_llm else args.model,
-            args.host, args.timeout, rag_limit=args.rag_limit, embedding_model=args.embedding_model)
+            args.host, args.timeout, rag_limit=args.rag_limit,
+            embedding_model=None if args.bm25 else args.embedding_model, index_dir=args.index_dir,
+            static=not args.no_static)
     except (OSError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))
     return 0

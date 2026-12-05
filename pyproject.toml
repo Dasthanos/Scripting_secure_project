@@ -4,9 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "secureguard-offline"
-version = "0.4.0"
-description = "Offline AST, RAG, and local-LLM security review for Python and C/C++"
-requires-python = ">=3.10"
+version = "1.0.0"
+description = "Offline agentic security auditor: AST/taint analysis, Ollama RAG and a local LLM"
+requires-python = ">=3.9"
 dependencies = []
 
 [project.scripts]
@@ -16,4 +16,4 @@ secureguard = "secureguard.cli:main"
 packages = ["secureguard"]
 
 [tool.setuptools.package-data]
-secureguard = ["knowledge_base.jsonl"]
+secureguard = ["kb_secureguard.jsonl", "kb_mitre_cwe.jsonl", "rag_index/*"]

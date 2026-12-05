@@ -57,10 +57,18 @@ class OllamaEmbedder:
         self.timeout = timeout
         self.dimensions = 0
 
-    def embed(self, inputs: list[str]) -> list[array]:
+    def prefix(self, kind: str) -> str:
+        """nomic-embed-text is trained with task prefixes; other models get the raw text."""
+        if "nomic" in self.model.lower():
+            return "search_query: " if kind == "query" else "search_document: "
+        return ""
+
+    def embed(self, inputs: list[str], kind: str = "document", progress=None) -> list[array]:
         vectors = []
         for offset in range(0, len(inputs), 32):
-            batch = inputs[offset:offset + 32]
+            if progress and offset and offset % 640 == 0:
+                progress(offset, len(inputs))
+            batch = [self.prefix(kind) + text for text in inputs[offset:offset + 32]]
             payload = json.dumps({
                 "model": self.model,
                 "input": batch,
