@@ -1,9 +1,9 @@
-"""Local BM25 retrieval with adapters for SecureGuard and MITRE-style CWE JSON.
+"""Local knowledge-base retrieval: BM25 keyword search and Ollama embedding search.
 
 Accepted sources include JSONL (one object per line), a JSON array of objects,
-or a JSON object containing a records/entries/items list. Common field aliases
-from the teammate project's KB (name/desc/bad/good/lang/cves) are normalized to
-SecureGuard's canonical shape at load time.
+or a JSON object containing a records/entries/items list. Records exported from
+the MITRE CWE catalogue use short field names (name/desc/bad/good/lang/cves);
+they are normalized to SecureGuard's canonical shape at load time.
 """
 from __future__ import annotations
 

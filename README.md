@@ -8,22 +8,19 @@ real code before it reaches the report.
 
 | | |
 |---|---|
-| **Course** | CENG472 Secure Coding <!-- TODO: change if this group submits for Scripting Languages --> |
-| **Group No** | `TODO` |
+| **Courses** | Secure Coding (CENG472) and Scripting Languages, joint project |
+| **Group** | **Group 18** |
 | **License** | [MIT](LICENSE) |
 | **RAG deliverable** | [`rag.zip`](rag.zip), with the tutorial [`RAG_TUTORIAL.md`](RAG_TUTORIAL.md) inside |
 | **Models** | `qwen2.5-coder:3b` (LLM), `nomic-embed-text` (embeddings), both open-weight and served by local Ollama |
 
 ## Group Members
 
-| # | Name Surname | Student No | Role |
+| # | Member | Course | Main contribution |
 |---|---|---|---|
-| 1 | Dastan Talantbekov | 26118080905 | TODO |
-| 2 | TODO | TODO | TODO |
-| 3 | TODO | TODO | TODO |
-
-The suggested roles (analyzer, RAG, and LLM + evaluation) are described in
-[docs/TEAM_WORK_SPLIT.md](docs/TEAM_WORK_SPLIT.md).
+| 1 | Berat Orkun Elibol | Scripting Languages | TODO |
+| 2 | Dastan Talantbekov | Secure Coding | Analyzer rules for Python and C/C++, saved Ollama embedding index, per-function checklist LLM agent with evidence and safe-pattern gates, benchmarks, `rag.zip`, tutorial and documentation |
+| 3 | Bengi Kayra Özdemir | Scripting Languages | Semantic RAG (knowledge-base chunking and embedding search), credential masking in Markdown/JSON/SARIF reports, retrieval and redaction tests |
 
 ---
 
@@ -64,7 +61,19 @@ Ubuntu / WSL setup: [RAG_TUTORIAL.md](RAG_TUTORIAL.md).
 
 Measured on `benchmark/`: **17 vulnerable and 7 safe files** (Python and C), separate from
 `samples/` and without hint comments. A hit needs the right line **and** an accepted CWE id.
-Model: `qwen2.5-coder:3b` on a 4 GB GPU.
+Model: `qwen2.5-coder:3b`.
+
+**Test environment** (Dastan Talantbekov, 5–6 December 2026):
+
+| | |
+|---|---|
+| Machine | MacBook Air, **Apple M3** (8-core CPU: 4 performance + 4 efficiency), **16 GB** unified memory |
+| OS | macOS 15.6 |
+| Ollama | 0.40.14, inference on the M3 GPU (Metal) |
+| Ollama models | `qwen2.5-coder:3b` (3.1B parameters, Q4_K_M) and `nomic-embed-text` (embeddings, 768 dimensions) |
+| Python | 3.14 for the measurements; the unit tests and `rag.zip` were also run with Python 3.9 |
+
+Other group members can add their own machine and results below this table.
 
 **Benchmark 1:** `benchmark/cases`, 17 vulnerable + 7 safe files.
 
@@ -137,10 +146,13 @@ Presentation: `./demo.sh` (guided, Enter between steps) and `python3 examples/ra
 python3 -m unittest discover -s tests
 ```
 
-There are 13 tests: rule pairs (vulnerable vs. safe twin) for Python and C, the evidence and
-safe-pattern gates, knowledge-base loading, the saved embedding index (with a fake embedder,
-so no Ollama is needed), and a regression check that the analyzer keeps 17/17 with no false
-alarms on the benchmark.
+There are 23 tests, and none of them needs Ollama:
+* rule pairs (vulnerable vs. safe twin) for Python and C;
+* the evidence and safe-pattern gates;
+* knowledge-base loading, exact CWE references and the saved embedding index (with a fake embedder);
+* the Ollama embedding client against a fake local HTTP server, including the fallback to BM25;
+* credential masking in Markdown, JSON and SARIF reports;
+* a regression check that the analyzer keeps 17/17 with no false alarms on the benchmark.
 
 ## Repository layout
 
@@ -171,8 +183,13 @@ docs/                      architecture, team split, demo script (EN/TR), overvi
 
 Findings are candidates for human review. Python taint tracking stays inside one function,
 and C/C++ analysis is lexical (no compiler, macros or aliasing). For other languages the tool
-depends on the 3B model. A clean report does not prove that code is secure.
+depends on the local model. A clean report does not prove that code is secure.
 
 ## License
 
-[MIT](LICENSE)
+This project is released under the [MIT License](LICENSE).
+Copyright (c) 2026 Group 18: Berat Orkun Elibol, Dastan Talantbekov, Bengi Kayra Özdemir.
+
+Third-party data: `secureguard/kb_mitre_cwe.jsonl` is derived from the public MITRE **CWE** catalogue
+(© The MITRE Corporation, CWE Terms of Use). The Ollama models are not part of this repository and are
+downloaded by Ollama under their own licenses.

@@ -92,7 +92,7 @@ ollama serve > ~/ollama.log 2>&1 &
 ### 3.3 Download the two models (the only step that needs internet)
 
 ```bash
-ollama pull qwen2.5-coder:3b       # 1.9 GB, code-review LLM; fits a 4 GB GPU completely
+ollama pull qwen2.5-coder:3b       # 1.9 GB, code-review LLM; small enough for 8 GB RAM / a 4 GB GPU
 ollama pull nomic-embed-text       # 274 MB, embedding model for RAG
 ```
 
@@ -335,5 +335,5 @@ python3 secure_audit.py path/to/code --embedding-model mxbai-embed-large
 | `embedding model unavailable ... -> BM25` | `ollama pull nomic-embed-text` and check that `ollama serve` is running |
 | `Cannot reach local Ollama at http://localhost:11434` | start `ollama serve &`. In WSL keep that terminal open |
 | `Ollama host must be localhost` | by design: SecureGuard only talks to a loopback Ollama |
-| Slow scan | about 10 s per function with the model on a 4 GB GPU (24 benchmark files: about 4 min). `--no-llm` gives analyzer + RAG only in under a second |
+| Slow scan | about 10 s per function with the model on an Apple M3 GPU (24 benchmark files: about 4 min); slower on a CPU only. `--no-llm` gives analyzer + RAG only in under a second |
 | WSL does not see the GPU | update the Windows NVIDIA driver, run `wsl --update` in PowerShell, check `nvidia-smi` |
