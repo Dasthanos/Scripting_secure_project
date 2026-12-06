@@ -50,7 +50,10 @@ def run(path: Path, out_dir: Path, kb_path: Path | list[Path], model_name: str |
     if embedding_model == "auto":
         saved = LocalRAG.saved_index_models(index_dir) if index_dir else []
         embedding_model = saved[0] if saved else None
-        if not saved:
+        if index_dir is None:
+            log("[RAG] custom knowledge base -> BM25 keyword search "
+                "(add --embedding-model nomic-embed-text to embed it for this run)")
+        elif not saved:
             log("[RAG] no saved embedding index -> BM25 keyword search "
                 "(build one with: python3 secure_audit.py --build-index)")
     if embedding_model:

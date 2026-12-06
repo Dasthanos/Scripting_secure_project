@@ -8,6 +8,9 @@ from .llm import LocalModelError, OllamaAuditor
 from .pipeline import run
 
 
+DEFAULT_KB = [Path(__file__).with_name("kb_secureguard.jsonl"), Path(__file__).with_name("kb_mitre_cwe.jsonl")]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="secureguard",
@@ -20,9 +23,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("path", nargs="?", type=Path, help="Python/C/C++ source file or directory to scan")
     parser.add_argument("--demo", action="store_true", help="scan the bundled safe and vulnerable sample files")
     parser.add_argument("--out", type=Path, default=Path("audit_output"), help="report output directory")
-    parser.add_argument("--kb", type=Path, nargs="+",
-                        default=[Path(__file__).with_name("kb_secureguard.jsonl"),
-                                 Path(__file__).with_name("kb_mitre_cwe.jsonl")],
+    parser.add_argument("--kb", type=Path, nargs="+", default=DEFAULT_KB,
                         help="one or more offline JSONL/JSON CWE knowledge bases to merge")
     parser.add_argument("--rag-limit", type=int, default=4,
                         help="maximum distinct CWE references retrieved per source file (1-10)")
@@ -65,6 +66,9 @@ def main(argv: list[str] | None = None) -> int:
         from .embeddings import OllamaEmbedder
         from .rag import LocalRAG
         model = "nomic-embed-text" if args.embedding_model == "auto" else args.embedding_model
+        custom_kb = [p.resolve() for p in args.kb] != [p.resolve() for p in DEFAULT_KB]
+        if custom_kb and args.index_dir.resolve() == DEFAULT_KB[0].with_name("rag_index").resolve():
+            parser.error("a custom --kb needs its own --index-dir (the default index belongs to the bundled knowledge base)")
         rag = LocalRAG.from_files(args.kb)
         try:
             count = rag.index_embeddings(OllamaEmbedder(model, args.host, args.timeout), args.index_dir, log=print)
@@ -90,7 +94,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         run(scan_path, args.out, args.kb, None if args.no_llm else args.model,
             args.host, args.timeout, rag_limit=args.rag_limit,
-            embedding_model=None if args.bm25 else args.embedding_model, index_dir=args.index_dir,
+            embedding_model=None if args.bm25 else args.embedding_model,
+            # the saved index belongs to the default knowledge base: a custom --kb never overwrites it
+            index_dir=args.index_dir if [p.resolve() for p in args.kb] == [p.resolve() for p in DEFAULT_KB] else None,
             static=not args.no_static)
     except (OSError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))
