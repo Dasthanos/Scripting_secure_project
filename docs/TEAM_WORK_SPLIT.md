@@ -1,5 +1,8 @@
 # Work split
 
+Group 18: Berat Orkun Elibol, Dastan Talantbekov, Bengi Kayra Özdemir. The actual contributions are
+listed in the README. The table below is the module ownership used to work in parallel.
+
 | Person | Owns | Files |
 | --- | --- | --- |
 | 1 | Analyzer agent: Python AST taint rules, C/C++ lifetime and bounds checks, pattern scan for other languages | `secureguard/analyzer.py`, `secureguard/c_family.py`, `secureguard/generic.py`, `tests/test_rules.py` |

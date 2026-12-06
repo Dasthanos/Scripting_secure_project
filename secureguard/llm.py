@@ -149,8 +149,12 @@ class OllamaAuditor:
                     result = json.loads(response.read().decode("utf-8"))
                 parsed = _parse_json(result.get("message", {}).get("content", ""))
                 return parsed if parsed is not None else {}
-            except (URLError, HTTPError, TimeoutError, json.JSONDecodeError) as exc:
+            except HTTPError as exc:            # e.g. 500 from the JSON grammar: retry unconstrained
                 last = exc
+            except (URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+                hint = (f" (the model needed more than {self.timeout} s; on a CPU-only machine use "
+                        f"--timeout 900 or the smaller qwen2.5-coder:3b)") if "timed out" in str(exc) else ""
+                raise LocalModelError(f"Local model request failed: {exc}{hint}") from exc
         raise LocalModelError(f"Local model request failed: {last}") from last
 
     def audit_units(self, source: str, filename: str, language: str, units,

@@ -38,7 +38,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="embed the knowledge base with --embedding-model (default nomic-embed-text), "
                              "save the index and exit")
     parser.add_argument("--host", default="http://localhost:11434", help="local Ollama endpoint")
-    parser.add_argument("--timeout", type=int, default=180, help="local model request timeout in seconds")
+    parser.add_argument("--timeout", type=int, default=600,
+                        help="local model request timeout in seconds (default 600; CPU-only + 7B may need 900)")
     parser.add_argument("--no-llm", action="store_true", help="disable Ollama code review; an explicitly selected embedding model can still run")
     parser.add_argument("--no-static", action="store_true",
                         help="skip the static analyzers (measure the local model agent on its own)")

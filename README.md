@@ -18,9 +18,9 @@ real code before it reaches the report.
 
 | # | Member | Course | Main contribution |
 |---|---|---|---|
-| 1 | Berat Orkun Elibol | Scripting Languages | TODO |
+| 1 | Berat Orkun Elibol | Scripting Languages | Windows setup and end-to-end check with real Ollama models (embedding search with `all-minilm`, `qwen2.5-coder:7b` on CPU), Turkish installation and demo guide ([docs/KURULUM_WINDOWS_TR.md](docs/KURULUM_WINDOWS_TR.md)) |
 | 2 | Dastan Talantbekov | Secure Coding | Analyzer rules for Python and C/C++, saved Ollama embedding index, per-function checklist LLM agent with evidence and safe-pattern gates, benchmarks, `rag.zip`, tutorial and documentation |
-| 3 | Bengi Kayra Özdemir | Scripting Languages | Semantic RAG (knowledge-base chunking and embedding search), credential masking in Markdown/JSON/SARIF reports, retrieval and redaction tests |
+| 3 | Bengi Kayra Özdemir | Scripting Languages | Semantic RAG (knowledge-base chunking and embedding search), credential masking in Markdown/JSON/SARIF reports, retrieval and redaction tests, Windows verification of the integration build and co-author of the Turkish guide |
 
 ---
 
@@ -43,7 +43,8 @@ source folder ──▶ 1. Analyzer agent   Python AST taint · C/C++ bounds, li
 ```
 
 Full design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). RAG internals and the Ollama /
-Ubuntu / WSL setup: [RAG_TUTORIAL.md](RAG_TUTORIAL.md).
+Ubuntu / WSL setup: [RAG_TUTORIAL.md](RAG_TUTORIAL.md). Windows setup and demo in Turkish:
+[docs/KURULUM_WINDOWS_TR.md](docs/KURULUM_WINDOWS_TR.md).
 
 **Detected by the analyzer:**
 * **Python:** SQL injection, OS command injection, eval/exec, pickle/YAML deserialization,
@@ -73,7 +74,12 @@ Model: `qwen2.5-coder:3b`.
 | Ollama models | `qwen2.5-coder:3b` (3.1B parameters, Q4_K_M) and `nomic-embed-text` (embeddings, 768 dimensions) |
 | Python | 3.14 for the measurements; the unit tests and `rag.zip` were also run with Python 3.9 |
 
-Other group members can add their own machine and results below this table.
+**Windows check** (Berat Orkun Elibol and Bengi Kayra Özdemir, 2 December 2026, integration build
+`77b6ae6`, CPU only): the 10 retrieval and redaction tests passed; `all-minilm` embedded the knowledge base
+(5,031 chunks, 384 dimensions); the demo reported 14 static findings in 507 s. `qwen2.5-coder:7b` timed out
+on the CPU and the scan continued with static analysis. Both observations were fixed later: the default
+timeout is now 600 s, a timeout is not retried, and the bounded-`snprintf` false alarm is filtered. Details
+are in [docs/KURULUM_WINDOWS_TR.md](docs/KURULUM_WINDOWS_TR.md).
 
 **Benchmark 1:** `benchmark/cases`, 17 vulnerable + 7 safe files.
 
@@ -137,6 +143,7 @@ open out/report.md                                  # or any Markdown viewer
 | `--bm25` | keyword retrieval, no embeddings |
 | `--build-index` | embed the knowledge base with Ollama and save the index |
 | `--kb FILE ...` | use other / additional knowledge-base files (JSONL or JSON) |
+| `--timeout SEC` | seconds per model request (default 600; CPU-only with a 7B model may need 900) |
 
 Presentation: `./demo.sh` (guided, Enter between steps) and `python3 examples/rag_demo.py`.
 
